@@ -31,9 +31,13 @@ def when(ts):
 
 
 def equiv_input(u):
-    """Cache-weighted input tokens (1x fresh input, 1.25x 5m cache write, 2x 1h cache write, 0.1x cache read)."""
-    wmult = 2.0 if u.get('ttl') == 3600 else 1.25
-    return u['input'] + u['write'] * wmult + u['read'] * 0.1
+    """Cache-weighted input tokens (pricing page re-read 2026-12-10): 1x fresh input, 1.25x 5m cache write, 2x 1h write;
+    cache read 0.025x on fable-5 / mythos-5, 0.05x on opus-5-5 / sonnet-5-5, 0.1x on anything else.
+    A haiku-5-5 call with a prompt over 100k is billed 5x on all of it."""
+    m = u.get('model', '')
+    rmult = 0.025 if 'fable-5' in m or 'mythos-5' in m else 0.05 if 'opus-5-5' in m or 'sonnet-5-5' in m else 0.1
+    n = u['input'] + u['write'] * (2.0 if u.get('ttl') == 3600 else 1.25) + u['read'] * rmult
+    return n * 5 if 'haiku-5-5' in m and u['input'] + u['write'] + u['read'] > 100_000 else n
 
 
 def cache_breaks(usage):
@@ -93,7 +97,7 @@ def main():
     per_day, per_project, tools_out = collections.Counter(), collections.Counter(), collections.Counter()
     biggest, first_ctx, per_msg, totals = [], [], [], collections.Counter()
     breaks, cold, again = collections.defaultdict(lambda: [0, 0]), [], collections.defaultdict(list)
-    n_sessions, green, blocked, equiv_ctx = 0, [], [], 0.0
+    n_sessions, green, blocked, equiv_ctx, loaded = 0, [], [], 0.0, 0
     jl = lambda f: [json.loads(l) for l in open(HOME / f, encoding='utf-8') if l.strip().startswith('{')] if (HOME / f).exists() else []
     done = [r for r in jl('events.jsonl') if r.get('kind') == 'done']  # written by done.js only when the tests passed
     blocks = [r for r in jl('audit.jsonl') if r.get('hook') == 'done' and r.get('decision') == 'block']
@@ -101,6 +105,7 @@ def main():
         if not s['usage']:
             continue
         n_sessions += 1
+        loaded += s['loaded']
         g, b = checked(s, done, blocks)
         green += g
         blocked += b
@@ -157,6 +162,8 @@ def main():
     print('\nWhat filled the context (tool output, characters):')
     for t, n in tools_out.most_common(6):
         print(f'  {t[:28]:28} {k(n):>7}')
+    if loaded:
+        print(f'  ToolSearch: {loaded} tools loaded (their schemas are not in the transcript, not counted above)')
     print('\nBiggest single outputs:')
     for size, name, what in sorted(biggest, reverse=True)[:5]:
         print(f'  {k(size):>6}  {name}: {what}')

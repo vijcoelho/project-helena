@@ -38,10 +38,10 @@ with tempfile.TemporaryDirectory() as tmp:
     said = lambda session='s': hook('router.js', {'prompt': 'now the next part', 'session_id': session})
 
     # ---- no file: the pins act (never above the main model), nothing is counted or capped
-    def talking(model):  # a session whose last call was answered by `model`
-        f = pathlib.Path(tmp) / f'{model}.jsonl'
+    def talking(model, ctx=90000):  # a session whose last call was answered by `model`, with `ctx` tokens of context
+        f = pathlib.Path(tmp) / f'{model}-{ctx}.jsonl'
         f.write_text(json.dumps({'type': 'assistant', 'timestamp': '2026-10-13T10:00:00Z', 'message': {
-            'model': f'claude-{model}-5-5', 'content': [], 'usage': {'input_tokens': 9, 'cache_read_input_tokens': 90000}}}) + '\n')
+            'model': f'claude-{model}-5-5', 'content': [], 'usage': {'input_tokens': 9, 'cache_read_input_tokens': ctx - 9}}}) + '\n')
         return {'transcript_path': str(f)}
 
     got = [agent(subagent_type='Explore') for _ in range(10)]
@@ -84,6 +84,12 @@ with tempfile.TemporaryDirectory() as tmp:
 
     rows = [json.loads(l) for l in (home / '.helena' / 'audit.jsonl').read_text(encoding='utf-8').splitlines()]
     check(len(rows) == 2 and all(r['hook'] == 'delegate' and r['decision'] == 'deny' for r in rows), f'audit rows: {rows}')
+
+    # ---- fork: a costly one is refused once per session, the second passes; a small one never is
+    decision, _, why = agent('f1', subagent_type='fork', **talking('opus', 150000))
+    check(decision == 'deny' and 'helena:builder' in why, f'fork at 150k not refused: {decision} {why}')
+    check(agent('f1', subagent_type='fork', **talking('opus', 150000))[0] == '', 'the second fork of a session was refused')
+    check(agent('f2', subagent_type='fork', **talking('opus', 50000))[0] == '', 'fork at 50k refused')
 
     # ---- effort: only when the file asks, only on a pinned worker, never over an effort the call names
     check('effort' not in last, f'effort set without the line: {last}')

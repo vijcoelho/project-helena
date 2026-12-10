@@ -32,7 +32,7 @@ def sessions(days=30, since=0, pattern='*/*.jsonl'):
     files.sort(key=lambda f: (os.path.getmtime(f), f))
     seen_calls = set()
     for f in files:
-        s = {'file': f, 'id': pathlib.Path(f).stem, 'cwd': None, 'prompts': [], 'tools': [], 'usage': [], 'outputs': []}
+        s = {'file': f, 'id': pathlib.Path(f).stem, 'cwd': None, 'prompts': [], 'tools': [], 'usage': [], 'outputs': [], 'loaded': 0}
         last_prompt = None
         for line in open(f, encoding='utf-8', errors='ignore'):
             try:
@@ -51,8 +51,10 @@ def sessions(days=30, since=0, pattern='*/*.jsonl'):
                         if isinstance(b, dict) and b.get('type') == 'tool_result':
                             body = b.get('content')
                             if isinstance(body, list):  # an image is ~1.5k tokens whatever its base64 size: count ~4 chars/token
-                                size = sum(len(x.get('text', '')) if x.get('type') == 'text' else 6000
-                                           for x in body if isinstance(x, dict))
+                                body = [x for x in body if isinstance(x, dict)]
+                                s['loaded'] += sum(x.get('type') == 'tool_reference' for x in body)  # ToolSearch: one per tool
+                                size = sum(len(x.get('text', '')) if x.get('type') == 'text' else 6000 if x.get('type') == 'image'
+                                           else len(x.get('tool_name', '')) for x in body)
                             else:
                                 size = len(body or '')
                             s['outputs'].append((b.get('tool_use_id'), size))
