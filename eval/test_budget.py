@@ -94,4 +94,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'Cache & effective cost:' in out and 'full-input-equiv tokens' in out, out
     assert out.index('Cache & effective cost:') < out.index('Per day:'), 'cache headline must appear at the top'
 
+    # ---- cache read weight per model; haiku-5-5 over 100k prompt is 5x on the whole call
+    eq = lambda model, read, write=0: budget.equiv_input({'model': model, 'input': 0, 'write': write, 'read': read, 'ttl': 300})
+    assert eq('claude-opus-5-5', 10000) == 500.0
+    assert eq('claude-sonnet-5-5', 10000) == 500.0
+    assert eq('claude-fable-5-2', 10000) == 250.0
+    assert eq('claude-mythos-5', 10000) == 250.0
+    assert eq('claude-haiku-5-5', 10000, 1000) == 2250.0
+    assert eq('claude-haiku-5-5', 100000, 1000) == 5 * (1250 + 10000), 'haiku-5-5 over 100k: 5x on all of it'
+    assert eq('claude-sonnet-4-5', 10000) == 1000.0
+
+    # ---- ToolSearch returns one tool_reference per tool: counted as loaded tools, not as 6000-char images
+    res = lambda content: line('user', '2026-10-09T12:01:00Z', message={'content': [{'type': 'tool_result', 'tool_use_id': 'ts1', 'content': content}]})
+    use = line('assistant', '2026-10-09T12:00:00Z', message={'id': 'ts0', 'model': 'claude-opus-5-5', 'usage': {'input_tokens': 10, 'output_tokens': 5},
+                                                              'content': [{'type': 'tool_use', 'id': 'ts1', 'name': 'ToolSearch', 'input': {'query': 'select:x'}}]})
+    (shop / 'gC.jsonl').write_text('\n'.join([use, res([{'type': 'tool_reference', 'tool_name': f'mcp__x__t{i}'} for i in range(11)])]))
+    out = report()
+    assert '11 tools loaded' in out, out
+    assert not any('ToolSearch' in l and '66k' in l for l in out.splitlines()), out
+
 print('PASS  test_budget')

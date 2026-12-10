@@ -6,7 +6,7 @@
     python helena/diet.py --off-mcp <name>  # turn a project .mcp.json server off here (or print the remove command)
 
 Every skill, command, agent and MCP server puts its names/schemas in the context of every message, used or not; a
-CLAUDE.md goes in whole. This adds them up per plugin, folder, file and MCP server (4 characters ~ 1 token: an estimate,
+CLAUDE.md goes in whole. This adds them up per plugin, folder, file and MCP server (3 characters ~ 1 token: an estimate,
 the measured total is the "Fixed context" line of /helena:budget) and counts, from your own transcripts, how many times
 each was called. No LLM, nothing is changed without --off / --off-mcp.
 """
@@ -19,7 +19,9 @@ CLAUDE = pathlib.Path.home() / '.claude'
 HELENA = pathlib.Path.home() / '.helena'
 MCP_CACHE = HELENA / 'mcp-schemas.json'
 MCP_MEDIAN = 2960  # testedmcp 2026-11 median tokens per MCP server before first call
-tok = lambda chars: round(chars / 4)
+MCP_DEFERRED = 340  # median of tool names + instructions over 12 servers, 2026-12-10
+# 4.7+ tokenizer: ~30% more tokens than the old 4 chars/token. Measured on Opus 5.5: English prose 2.8, code, logs and Portuguese 2.2.
+tok = lambda chars: round(chars / 3)
 k = lambda n: f'{n / 1000:.1f}k' if n >= 1000 else str(n)
 
 
@@ -29,6 +31,25 @@ def _norm(p):
 
 def _cfg_hash(cfg):
     return hashlib.sha1(json.dumps(cfg, sort_keys=True).encode('utf-8')).hexdigest()[:12]
+
+
+def tool_search(cwd):
+    """ENABLE_TOOL_SEARCH as Claude Code sees it: the settings `env` blocks (local > project > user) win over the shell."""
+    v = os.environ.get('ENABLE_TOOL_SEARCH')
+    for f in (CLAUDE / 'settings.json', cwd / '.claude' / 'settings.json', cwd / '.claude' / 'settings.local.json'):
+        e = (load(f, {}).get('env') or {})
+        if 'ENABLE_TOOL_SEARCH' in e:
+            v = e['ENABLE_TOOL_SEARCH']
+    return None if v is None else str(v)
+
+
+def deferred(cwd):
+    """True when MCP tools are deferred (tool search on): off for false/0/no/off, auto, auto:N (N 1-100: loaded upfront)."""
+    v = (tool_search(cwd) or '').strip().lower()
+    if v in ('false', '0', 'no', 'off', 'auto'):
+        return False
+    m = re.fullmatch(r'auto:(\d+)', v)
+    return not (m and int(m.group(1)) >= 1)
 
 
 def mcp_servers(cwd):
@@ -68,7 +89,7 @@ def mcp_servers(cwd):
 
 
 def probe_mcp(server, timeout=3.0):
-    """Queries a stdio MCP server with initialize + tools/list and returns {'tokens': int, 'tools': int} or None."""
+    """Queries a stdio MCP server with initialize + tools/list and returns {'tokens', 'tools', 'deferred'} or None."""
     cfg = server.get('cfg') or {}
     cmd = cfg.get('command')
     if not cmd:
@@ -86,14 +107,19 @@ def probe_mcp(server, timeout=3.0):
         raw = (e.stdout or b'').decode('utf-8', 'ignore') if isinstance(e.stdout, bytes) else (e.stdout or '')
     except OSError:
         return None
+    instr = ''
     for line in raw.splitlines():
         try:
             d = json.loads(line)
         except ValueError:
             continue
+        if d.get('id') == 1 and isinstance(d.get('result'), dict):
+            instr = d['result'].get('instructions') or ''
         if d.get('id') == 2 and isinstance(d.get('result'), dict) and isinstance(d['result'].get('tools'), list):
             tools = d['result']['tools']
-            return {'tokens': tok(len(json.dumps(tools))), 'tools': len(tools)}
+            pre = f"mcp__plugin_{server['plugin']}_{server['name']}" if server.get('plugin') else f"mcp__{server['name']}"
+            names = sum(len(f"{pre}__{t.get('name', '')}") + 1 for t in tools)
+            return {'tokens': tok(len(json.dumps(tools))), 'tools': len(tools), 'deferred': tok(names + (len(f'## {server["name"]}\n{instr}\n') if instr else 0))}
     return None
 
 
@@ -241,16 +267,17 @@ def main():
     mcps = mcp_servers(cwd)
     cache = load(MCP_CACHE, {})
     cache_dirty = False
+    defer = deferred(cwd)
     for s in mcps:
         cached = cache.get(s['name'])
-        measured = cached if isinstance(cached, dict) and cached.get('hash') == s['hash'] else None
+        measured = cached if isinstance(cached, dict) and cached.get('hash') == s['hash'] and 'deferred' in cached else None
         if do_probe and not measured:
             got = probe_mcp(s)
             if got:
                 measured = {**got, 'hash': s['hash']}
                 cache[s['name']] = measured
                 cache_dirty = True
-        t = measured['tokens'] if measured else MCP_MEDIAN
+        t = measured['deferred' if defer else 'tokens'] if measured else MCP_DEFERRED if defer else MCP_MEDIAN
         count = used.get('mcp:' + s['name'], 0)
         detail = f"{measured['tools']} tools" if measured else 'est. (run --probe-mcp)'
         action = (f'  -> never called: python helena/diet.py --off-mcp {s["name"]}' if s['scope'] == 'project'
@@ -260,7 +287,10 @@ def main():
     if cache_dirty:
         HELENA.mkdir(exist_ok=True)
         save(MCP_CACHE, cache)
-    print(f'In the context before you type, re-read on every message (estimate: descriptions, 4 characters ~ 1 token; uses in {days} days)')
+    print(f'In the context before you type, re-read on every message (estimate: descriptions, 3 characters ~ 1 token; uses in {days} days)')
+    if mcps:
+        print('MCP tools: deferred (tool search on): an idle server costs its tool names and instructions' if defer else
+              f'MCP tools: loaded upfront (ENABLE_TOOL_SEARCH={tool_search(cwd)})')
     print(f"  {'~tokens':>7} {'uses':>5}  piece")
     for t, c, name, note in sorted(rows, reverse=True):
         if t >= 20:

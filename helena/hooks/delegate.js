@@ -12,6 +12,7 @@
 // report in 20 lines (`report: <characters>` changes the size, `report: off` stops it).
 // `off` turns a line off (`model: off` and `search: off` in ~/.helena/delegate stop the pins everywhere). An agent type
 // with its own model (a plugin's, yours in .claude/agents) is never repinned, and a call that names a model keeps it.
+// Always on too: a `fork` called at 100k+ context is refused once per session (it re-reads all of it on every call); the second passes.
 // A refused worker is told why, and the refusal lands in ~/.helena/audit.jsonl.
 const fs = require('fs'), path = require('path'), { execSync } = require('child_process');
 const { audit, lastCall, HOME } = require('./paths');
@@ -63,6 +64,19 @@ process.stdin.on('data', d => (input += d)).on('end', () => {
     }
     if (fs.existsSync(log)) fs.appendFileSync(log, JSON.stringify({ t: 'stop' }) + '\n');
     return;
+  }
+
+  // checked before the workers log below, so a refused fork takes no place there
+  if (t.subagent_type === 'fork') {
+    const ctx = lastCall(ev.transcript_path).ctx, flag = path.join(HOME, 'warnings', `${ev.session_id || 'x'}-fork`);
+    if (ctx >= 100e3 && !fs.existsSync(flag)) {
+      try { fs.mkdirSync(path.dirname(flag), { recursive: true }); fs.writeFileSync(flag, ''); } catch {}
+      const why = `Helena / delegate: a fork re-reads this session's whole context (~${Math.round(ctx / 1e3)}k) on every call it makes. ` +
+        'Cheaper: a helena:builder with a brief of at most 10 lines (the step, the files, what done means, the test command). ' +
+        'If the user asked for a fork, call it again: the next one passes.';
+      audit({ ...ev, tool_input: { command: 'fork: ' + (t.description || '') } }, 'delegate', 'deny', why);
+      return console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } }));
+    }
   }
 
   // Every call writes its line first and then replays the file up to it. The file order decides who gets through, so

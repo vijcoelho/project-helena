@@ -2,7 +2,7 @@
 
     python eval/test_diet.py
 """
-import json, os, pathlib, subprocess, sys, tempfile
+import json, os, re, pathlib, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent / 'helena'
 errors = []
@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
     home, d = tmp / 'home', tmp / 'proj'
     (home / '.claude' / 'projects' / 'p').mkdir(parents=True)
     d.mkdir()
-    env = dict(os.environ, USERPROFILE=str(home), HOME=str(home))
+    env = {k: v for k, v in dict(os.environ, USERPROFILE=str(home), HOME=str(home)).items() if k != 'ENABLE_TOOL_SEARCH'}
 
     # A tiny real stdio MCP server to test --probe-mcp without network or external binaries
     mock = d / 'mock_mcp.py'
@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as tmp:
         'for line in sys.stdin:\n'
         '    m = json.loads(line)\n'
         '    if m.get("method") == "initialize":\n'
-        '        print(json.dumps({"jsonrpc":"2.0","id":m["id"],"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}), flush=True)\n'
+        '        print(json.dumps({"jsonrpc":"2.0","id":m["id"],"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"instructions":"Use these tools for mock things."}}), flush=True)\n'
         '    elif m.get("method") == "tools/list":\n'
         '        tools = [{"name": f"tool_{i}", "description": "desc " * 20, "inputSchema": {"type": "object"}} for i in range(6)]\n'
         '        print(json.dumps({"jsonrpc":"2.0","id":m["id"],"result":{"tools":tools}}), flush=True)\n',
@@ -54,6 +54,8 @@ with tempfile.TemporaryDirectory() as tmp:
     r = diet()
     check(r.returncode == 0, f'diet failed: {r.stderr}')
     check('mcp idle-mcp (project): est. (run --probe-mcp)' in r.stdout, f'idle mcp missing: {r.stdout!r}')
+    check('MCP tools: deferred (tool search on)' in r.stdout, f'deferred header missing: {r.stdout!r}')
+    check(re.search(r'\n\s+340\s+0\s+mcp idle-mcp', r.stdout) is not None, f'deferred estimate 340 missing: {r.stdout!r}')
     check('--off-mcp idle-mcp' in r.stdout, f'--off-mcp hint missing: {r.stdout!r}')
     check('    4  mcp used-mcp (project):' in r.stdout and '--off-mcp used-mcp' not in r.stdout, f'used mcp count wrong: {r.stdout!r}')
     check('mcp global-mcp (user):' in r.stdout and 'claude mcp remove global-mcp' in r.stdout, f'global mcp hint missing: {r.stdout!r}')
@@ -63,9 +65,23 @@ with tempfile.TemporaryDirectory() as tmp:
     check(r2.returncode == 0 and 'mcp idle-mcp (project): 6 tools' in r2.stdout, f'--probe-mcp did not measure tools: {r2.stdout!r}')
     cache = json.loads((home / '.helena' / 'mcp-schemas.json').read_text(encoding='utf-8'))
     check('idle-mcp' in cache and cache['idle-mcp']['tools'] == 6 and cache['idle-mcp']['tokens'] > 100, f'cache invalid: {cache!r}')
+    check(0 < cache['idle-mcp'].get('deferred', 0) < cache['idle-mcp']['tokens'], f'deferred not cached below tokens: {cache!r}')
     # Subsequent default run reuses the cache without --probe-mcp
     r3 = diet()
     check('mcp idle-mcp (project): 6 tools' in r3.stdout, f'cached schema not reused: {r3.stdout!r}')
+
+    # 2b. tool search off: env var, then the project's settings.local.json env block
+    sl = d / '.claude' / 'settings.local.json'
+    for how in ('env', 'settings'):
+        if how == 'env':
+            ro = subprocess.run([sys.executable, str(ROOT / 'diet.py')], cwd=d, capture_output=True, text=True, encoding='utf-8', env={**env, 'ENABLE_TOOL_SEARCH': 'false'}).stdout
+        else:
+            sl.parent.mkdir(exist_ok=True)
+            sl.write_text(json.dumps({'env': {'ENABLE_TOOL_SEARCH': 'false'}}), encoding='utf-8')
+            ro = diet().stdout
+            sl.unlink()
+        check('MCP tools: loaded upfront (ENABLE_TOOL_SEARCH=false)' in ro, f'upfront header missing via {how}: {ro!r}')
+        check(re.search(r'mcp global-mcp \(user\): est\.', ro) is not None and re.search(r'\n\s+3\.0k\s+0\s+mcp global-mcp', ro) is not None, f'upfront 3.0k estimate missing via {how}: {ro!r}')
 
     # 3. --off-mcp: disables project server in .claude/settings.local.json; global prints remove command without touching ~/.claude.json
     off_p = diet('--off-mcp', 'idle-mcp')
