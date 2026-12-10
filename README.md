@@ -178,7 +178,7 @@ model at the command.
 | `/helena:remember <fact>` | Teach her something right now (a rule, a preference, a project fact) |
 | `/helena:forget <fact>` | Remove a memory that is wrong or outdated |
 | `/helena:status` | What she has learned: memories, kits, library, skill candidates |
-| `/helena:budget` | Where your tokens went this week with **cache & effective full-input-equivalent cost** as the headline (1× fresh, 1.25×/2× cache write, 0.1× cache read, deduplicated across forked/resumed transcripts), cache breaks by cause, per day, per project, files read twice, subagent cost by model and effort, Helena's own cost, and "Requests checked by tests" |
+| `/helena:budget` | Where your tokens went this week with **cache & effective full-input-equivalent cost** as the headline (1× fresh, 1.25×/2× cache write, 0.05×/0.025×/0.1× cache read by model, deduplicated across forked/resumed transcripts), cache breaks by cause, per day, per project, files read twice, subagent cost by model and effort, Helena's own cost, and "Requests checked by tests" |
 | `/helena:skills` | The skills she created on her own from your repeated requests, and how often each was used |
 | `/helena:undo <skill>` | Delete a skill she created (she will not create it again) |
 | `/helena:undo <skill> learned` | Remove the last lesson she added to a skill |
@@ -428,8 +428,10 @@ task. The two 3-round runs of `tests-gate` disagreed (Helena 3/3, then 1/3), so 
 (and why), files read twice, and what a subagent costs before it does anything. The full reference is in
 [the docs](https://projecthelena.vijcoelho.com/docs.html).
 
-The math that matters: every message re-reads the whole context, so ~15k fewer fixed tokens × 40 messages is ~600k
-tokens no longer re-read in one session.
+The math that matters: every message re-reads the whole context. With tool search on (the Claude Code default), an idle
+MCP server costs only its tool names and instructions, ~340 tokens, so 5 idle servers are ~1.7k per message, ~68k over
+40 messages, read from the cache at 0.05x on Opus 5.5 and Sonnet 5.5. The big saving (~15k per message, ~600k over 40
+messages) applies only when MCP tools load upfront (`ENABLE_TOOL_SEARCH=false` or auto).
 
 ## Configuration
 
