@@ -16,6 +16,13 @@ weight.
   machine: **21.9k tokens** listed (up from 6.6k), exposing **5 MCP servers with 0 calls in 30 days (~15k tokens per
   message)**. Also adds a report-only `lint()` check counting total `ALWAYS/NEVER/MUST` directives in `CLAUDE.md` /
   `AGENTS.md` and warning past 25.
+- **Correction 2026-12-10:** Claude Code now defers MCP schemas by default (tool search), so an idle MCP server costs only
+  its tool names and instructions: ~340 tokens (median of 12 real servers), and 5 idle servers ~1.7k per message, ~68k
+  over 40 messages (not ~15k / ~600k), read from the cache. The ~15k figure holds only when MCP tools load upfront
+  (`ENABLE_TOOL_SEARCH=false` or auto), where `/helena:diet` shows 2,960 per server; unprobed servers now show 340. The
+  budget meter weights cache reads per model (0.05× Opus/Sonnet 5.5, 0.025× Fable/Mythos 5, 0.1× Haiku 5.5 and older):
+  the fixed 0.1× overstated effective cost by 61% (14 days: 66.6M vs 41.4M full-input-equivalent). `diet` counts 3
+  characters per token.
 - `/helena:budget` (`helena/history.py`, `helena/budget.py`): fixes cross-file double counting of `message.id` /
   `requestId` across resumed and `--fork-session` transcripts; promotes **Cache & effective cost** (weighted 1× fresh,
   1.25× 5m write, 2× 1h write, 0.1× cache read + breaks by cause) to the headline of the report.
