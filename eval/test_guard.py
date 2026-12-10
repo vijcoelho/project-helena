@@ -93,6 +93,63 @@ for rules in ('main: no\nnever: *.mp4 renders/\n', 'main: não\nnunca: *.mp4 ren
         ]
         errors += [(c, want) for c, want in cases if blocks(c, d) != want]
 
+with tempfile.TemporaryDirectory() as tmp:  # issue #1: the commit runs in another folder (cd, git -C, a new line), not the session's
+    parent = pathlib.Path(tmp)
+    (parent / 'rep').mkdir()
+    d, git = repo(parent / 'rep')
+    (d / '.env').write_text(f'STRIPE={KEY}\n')
+    (d / 'app.js').write_text('console.log(2)\n')
+    cases = [
+        ('cd rep && git add -A && git commit -m x', True),
+        ('git -C rep add -A && git -C rep commit -m x', True),
+        ('cd rep\ngit add -A\ngit commit -m x', True),                                   # one command per line
+        (f'cd "{d}" && git add . && git commit -m x', True),                              # absolute and quoted
+        ('cd rep && git add app.js && git commit -m x', False),                           # only the clean file
+    ]
+    if os.name == 'nt':  # Git Bash spells C:\x as /c/x
+        cases.append((f'cd /{str(d)[0].lower()}{str(d)[2:].replace(os.sep, "/")} && git add -A && git commit -m x', True))
+    errors += [(c, want) for c, want in cases if blocks(c, parent) != want]
+    (d / 'config.js').write_text(f'module.exports = {{ k: "{KEY}" }}\n')
+    if not blocks('cd "$NOPE" && git add config.js && git commit -m x', d):  # a folder it cannot follow: checks where it is, as before
+        errors.append(('cd to a folder that is not there', True))
+    (d / '.helena').mkdir()
+    (d / '.helena' / 'git').write_text('main: no\n', encoding='utf-8')
+    for c, want in (('git -C rep add app.js && git -C rep commit -m x', True),
+                    ('git -C rep switch -c feat && git -C rep add app.js && git -C rep commit -m x', False)):
+        if blocks(c, parent) != want:
+            errors.append((c, want))
+
+with tempfile.TemporaryDirectory() as tmp:  # cd into a subfolder of the same repo: `git add -A` still takes the whole tree
+    d, git = repo(tmp)
+    (d / 'sub').mkdir()
+    (d / 'sub' / 'k.js').write_text(f'const k = "{KEY}"\n')
+    for c in ('cd sub && git add -A && git commit -m x', 'cd sub && git add k.js && git commit -m x'):
+        if not blocks(c, d):
+            errors.append((c + ' (key in sub/k.js)', True))
+
+with tempfile.TemporaryDirectory() as tmp:  # push: what the unpushed commits add counts; a line they only remove does not
+    t = pathlib.Path(tmp)
+    subprocess.run(['git', 'init', '-q', '--bare', str(t / 'origin.git')], check=True, capture_output=True)
+    (t / 'w').mkdir()
+    d, git = repo(t / 'w')
+    git('remote', 'add', 'origin', str(t / 'origin.git'))
+    (d / 'app.js').write_text(f'const k = "{KEY}"\n'); git('commit', '-qam', 'key'); git('push', '-qu', 'origin', 'main')  # already out
+    (d / 'app.js').write_text('console.log(2)\n'); git('commit', '-qam', 'drop the key')
+    if blocks('git push', d):
+        errors.append(('push of a commit that only removes a key', False))
+    (d / 'app.js').write_text(f'const k = "{KEY}"\n'); git('commit', '-qam', 'key again')
+    (d / 'app.js').write_text('console.log(3)\n'); git('commit', '-qam', 'and gone')
+    if not blocks('git push', d):
+        errors.append(('push of a commit that adds a key, removed in a later one', True))
+
+with tempfile.TemporaryDirectory() as tmp:  # a bare 40+ hex string (checksum, commit id) is a secret only with a key-like name on its line
+    d, git = repo(tmp)
+    hexa = 'a3f9' * 16  # assembled: no hex literal in the source
+    for name, text, want in (('Cargo.lock', f'checksum = "{hexa}"', False), ('settings.py', f'API_TOKEN = "{hexa[:40]}"', True)):
+        (d / name).write_text(text + '\n')
+        if blocks(f'git add {name} && git commit -m x', d) != want:
+            errors.append((f'{name} with a bare hex string', want))
+
 for c, want in errors:
     print(f"failed: {c} (expected: {'block' if want else 'allow'})")
 print('ok' if not errors else f'{len(errors)} error(s)')
